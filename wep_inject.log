@@ -1,0 +1,45 @@
+﻿[2026-11-28 17:39:07.681] [STEP] ============================================================
+[2026-11-28 17:39:07.708] [STEP] WallpaperEnginePlus 注入脚本启动
+[2026-11-28 17:39:07.717] [INFO] PowerShell 版本=5.1.26100.9818 64位=True 用户=nxdyy
+[2026-11-28 17:39:07.783] [INFO] 管理员权限=False 会话ID=1
+[2026-11-28 17:39:07.788] [STEP] 运行模式=在线（自动检查 DLL 更新）
+[2026-11-28 17:39:07.803] [INFO] 请求 https://project.nxdyy.cn/WallpaperEnginePlus/dllinfo
+[2026-11-28 17:39:08.208] [INFO] 服务端 build=12
+[2026-11-28 17:39:08.213] [INFO] 服务端 sha256=0C86FEB3ED52FC3F4C37FEC2B12EA2FABAB82103CC0A2B25C6CEEF3834E7FC29
+[2026-11-28 17:39:08.219] [INFO] 服务端 url=https://project.nxdyy.cn/WallpaperEnginePlus/WallpaperEnginePlus.dll
+[2026-11-28 17:39:08.237] [INFO] 已创建缓存目录: C:\Users\nxdyy\AppData\Local\Temp\WallpaperEnginePlus
+[2026-11-28 17:39:08.244] [INFO] 本地没有缓存 DLL，准备下载
+[2026-11-28 17:39:08.250] [STEP] 下载 https://project.nxdyy.cn/WallpaperEnginePlus/WallpaperEnginePlus.dll
+[2026-11-28 17:39:08.367] [ERROR] 下载失败: 远程服务器返回错误: (404) 未找到。
+[2026-11-28 17:43:59.175] [STEP] ============================================================
+[2026-11-28 17:43:59.204] [STEP] WallpaperEnginePlus 注入脚本启动
+[2026-11-28 17:43:59.213] [INFO] PowerShell 版本=5.1.26100.9818 64位=True 用户=nxdyy
+[2026-11-28 17:43:59.274] [INFO] 管理员权限=False 会话ID=1
+[2026-11-28 17:43:59.281] [STEP] 运行模式=在线（自动检查 DLL 更新）
+[2026-11-28 17:43:59.293] [INFO] 请求 https://project.nxdyy.cn/WallpaperEnginePlus/dllinfo
+[2026-11-28 17:44:01.167] [INFO] 服务端 build=12
+[2026-11-28 17:44:01.173] [INFO] 服务端 sha256=0C86FEB3ED52FC3F4C37FEC2B12EA2FABAB82103CC0A2B25C6CEEF3834E7FC29
+[2026-11-28 17:44:01.178] [INFO] 服务端 url=https://project.nxdyy.cn/WallpaperEnginePlus/WallpaperEnginePlus.dll
+[2026-11-28 17:44:01.185] [STEP] ---------------- build 12 更新日志 ----------------
+[2026-11-28 17:44:01.195] [INFO]   buildr12更新日志：
+[2026-11-28 17:44:01.199] [INFO]   增加在线注入支持
+[2026-11-28 17:44:01.204] [STEP] ----------------------------------------------------
+[2026-11-28 17:44:01.217] [INFO] 本地没有缓存 DLL，准备下载
+[2026-11-28 17:44:01.222] [STEP] 下载 https://project.nxdyy.cn/WallpaperEnginePlus/WallpaperEnginePlus.dll
+[2026-11-28 17:44:01.490] [ERROR] 下载失败: 远程服务器返回错误: (404) 未找到。
+[2026-11-28 17:48:13.537] [STEP] ============================================================
+[2026-11-28 17:48:13.561] [STEP] WallpaperEnginePlus 注入脚本启动
+[2026-11-28 17:48:13.568] [INFO] PowerShell 版本=5.1.26100.9818 64位=True 用户=nxdyy
+[2026-11-28 17:48:13.618] [INFO] 管理员权限=False 会话ID=1
+[2026-11-28 17:48:13.623] [STEP] 运行模式=在线（自动检查 DLL 更新）
+[2026-11-28 17:48:13.634] [INFO] 请求 https://project.nxdyy.cn/WallpaperEnginePlus/dllinfo
+[2026-11-28 17:48:14.259] [INFO] 服务端 build=12
+[2026-11-28 17:48:14.263] [INFO] 服务端 sha256=0C86FEB3ED52FC3F4C37FEC2B12EA2FABAB82103CC0A2B25C6CEEF3834E7FC29
+[2026-11-28 17:48:14.267] [INFO] 服务端 url=https://project.nxdyy.cn/WallpaperEnginePlus/WallpaperEnginePlus.dll
+[2026-11-28 17:48:14.271] [STEP] ---------------- build 12 更新日志 ----------------
+[2026-11-28 17:48:14.281] [INFO]   buildr12更新日志：
+[2026-11-28 17:48:14.285] [INFO]   增加在线注入支持
+[2026-11-28 17:48:14.288] [STEP] ----------------------------------------------------
+[2026-11-28 17:48:14.299] [INFO] 本地没有缓存 DLL，准备下载
+[2026-11-28 17:48:14.304] [STEP] 下载 https://project.nxdyy.cn/WallpaperEnginePlus/WallpaperEnginePlus.dll
+[2026-11-28 17:48:14.671] [ERROR] 下载失败: 远程服务器返回错误: (404) 未找到。
