@@ -1,0 +1,37 @@
+{
+  "latest": "2.8.0.52",
+  "versions": {
+    "2.8.0.52": {
+      "handlerRva": "0x23500",
+      "queuePushRva": "0x447A0",
+      "assignRva": "0x4CFA0",
+      "kickRva": "0x3A9A0",
+      "uiHostGlobalRva": "0xBDC968",
+      "executeScriptSlot": 88,
+      "uiHostBrowserOffset": 328,
+      "uiHostWindowOffset": 336,
+      "uiHostClosingOffset": 513,
+      "requestQueueOffset": 2944,
+      "uploadQueueOffset": 2984,
+      "taskSourceOffset": 96,
+      "taskTitleOffset": 128,
+      "taskFileOffset": 160
+    },
+    "2.8.0.42": {
+      "handlerRva": "0x23650",
+      "queuePushRva": "0x448F0",
+      "assignRva": "0x4D0F0",
+      "kickRva": "0x3AAF0",
+      "uiHostGlobalRva": "0xBE19F0",
+      "executeScriptSlot": 88,
+      "uiHostBrowserOffset": 328,
+      "uiHostWindowOffset": 336,
+      "uiHostClosingOffset": 513,
+      "requestQueueOffset": 2944,
+      "uploadQueueOffset": 2984,
+      "taskSourceOffset": 96,
+      "taskTitleOffset": 128,
+      "taskFileOffset": 160
+    }
+  }
+}

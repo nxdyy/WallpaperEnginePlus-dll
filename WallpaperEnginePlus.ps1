@@ -59,6 +59,7 @@ if (-not $LogPath) {
 }
 
 $OfficialScriptUrl = 'https://project.nxdyy.cn/WallpaperEnginePlus/run.ps1'
+$AdaptationUrl = 'https://project.nxdyy.cn/WallpaperEnginePlus/adaptation.json'
 
 # 注入 x64 进程必须使用 64 位 PowerShell，32 位环境自动重启为 64 位
 if (-not [Environment]::Is64BitProcess) {
@@ -163,6 +164,110 @@ function Get-NormalizedScriptText {
     return $Text.TrimEnd()
 }
 
+# 计算字节内容的 SHA256（大写十六进制），用于校验下载到的适配文件
+function Get-BytesSha256 {
+    param([byte[]]$Bytes)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($Bytes)
+        return ([BitConverter]::ToString($hash) -replace '-', '').ToUpperInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+# 适配文件结构校验：必须是可解析的 JSON，并包含非空的 versions 表
+function Test-AdaptationJson {
+    param([byte[]]$Bytes)
+    try {
+        $text = [Text.Encoding]::UTF8.GetString($Bytes).TrimStart([char]0xFEFF)
+        if (-not $text.Trim()) { return '内容为空' }
+        $obj = $text | ConvertFrom-Json
+        if ($null -eq $obj) { return 'JSON 解析结果为空' }
+        if ($null -eq $obj.versions) { return '缺少 versions 字段' }
+        $versionNames = @($obj.versions.PSObject.Properties.Name)
+        if ($versionNames.Count -eq 0) { return 'versions 中没有版本条目' }
+        return ''
+    } catch {
+        return ('JSON 解析失败: ' + $_.Exception.Message)
+    }
+}
+
+# 下载适配文件到 DLL 同目录，并用 dllinfo 的 asha256 + JSON 结构做双重校验；
+# 校验失败时不覆盖已有文件（DLL 会回退到已有文件或内置适配数据）
+function Update-AdaptationFile {
+    param(
+        [string]$Directory,
+        [string]$ExpectedHash = ''
+    )
+
+    if (-not (Test-Path $Directory)) {
+        New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+    }
+
+    $target = Join-Path $Directory 'adaptation.json'
+
+    # 已有文件先与服务器声明的 asha256 比对，一致则无需重复下载
+    if ((Test-Path $target) -and $ExpectedHash) {
+        try {
+            $existingHash = Get-BytesSha256 -Bytes ([IO.File]::ReadAllBytes($target))
+            Write-Log ("本地适配文件 sha256={0}" -f $existingHash)
+            if ($existingHash -ieq $ExpectedHash) {
+                Write-Log '本地适配文件与服务器一致，无需更新' 'SUCCESS'
+                return
+            }
+            Write-Log '本地适配文件与服务器不一致，准备重新下载' 'WARN'
+        } catch {
+            Write-Log ("读取本地适配文件失败: " + $_.Exception.Message) 'WARN'
+        }
+    }
+
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $bytes = (New-Object Net.WebClient).DownloadData($AdaptationUrl)
+        if ($null -eq $bytes -or $bytes.Length -lt 2) {
+            throw '服务器返回空内容'
+        }
+
+        $newHash = Get-BytesSha256 -Bytes $bytes
+        Write-Log ("下载适配文件 sha256={0}（{1} 字节）" -f $newHash, $bytes.Length)
+
+        if ($ExpectedHash) {
+            if ($newHash -ine $ExpectedHash) {
+                throw ("SHA256 校验失败：期望 {0}，实际 {1}" -f $ExpectedHash, $newHash)
+            }
+            Write-Log '适配文件 SHA256 校验通过' 'SUCCESS'
+        } else {
+            Write-Log '未启用 asha256 校验，仅做结构校验' 'WARN'
+        }
+
+        $structureError = Test-AdaptationJson -Bytes $bytes
+        if ($structureError) {
+            throw ('结构校验失败: ' + $structureError)
+        }
+        Write-Log '适配文件结构校验通过' 'SUCCESS'
+
+        [IO.File]::WriteAllBytes($target, $bytes)
+        Write-Log ("适配文件已更新: {0}（{1} 字节）" -f $target, $bytes.Length) 'SUCCESS'
+    } catch {
+        Write-Log ("更新 adaptation.json 失败: " + $_.Exception.Message) 'ERROR'
+        if (Test-Path $target) {
+            try {
+                $keepError = Test-AdaptationJson -Bytes ([IO.File]::ReadAllBytes($target))
+            } catch {
+                $keepError = $_.Exception.Message
+            }
+            if ($keepError) {
+                Write-Log ('现有 adaptation.json 校验也未通过（{0}），DLL 会回退到内置适配数据' -f $keepError) 'ERROR'
+            } else {
+                Write-Log '已丢弃未通过校验的下载内容，继续使用现有 adaptation.json' 'WARN'
+            }
+        } else {
+            Write-Log '将使用 DLL 内置的默认适配数据' 'WARN'
+        }
+    }
+}
+
 Write-Log '============================================================' 'STEP'
 Write-Log 'WallpaperEnginePlus 注入脚本启动' 'STEP'
 Write-Log ("PowerShell 版本={0} 64位={1} 用户={2}" -f $PSVersionTable.PSVersion, [Environment]::Is64BitProcess, $env:USERNAME)
@@ -225,6 +330,7 @@ if ($onlineMode) {
     $cacheDll = Join-Path $cacheDir 'WallpaperEnginePlus.dll'
     $infoUrl = 'https://project.nxdyy.cn/WallpaperEnginePlus/dllinfo'
     $info = $null
+    $adaptHash = ''
 
     Write-Log ("请求 {0}" -f $infoUrl)
     try {
@@ -235,9 +341,23 @@ if ($onlineMode) {
         if ($info.build) { $info.build = ([string]$info.build).Trim($trimChars) }
         if ($info.sha256) { $info.sha256 = ([string]$info.sha256).Trim($trimChars) }
         if ($info.url) { $info.url = ([string]$info.url).Trim($trimChars) }
+        if ($info.asha256) {
+            $adaptHash = ([string]$info.asha256).Trim($trimChars)
+            # asha256 与 DLL 的 sha256 相同通常是服务端把两个值写重了，
+            # 此时强制校验会让适配文件永远无法更新，退化为只做结构校验
+            if ([string]$info.sha256 -and ($adaptHash -ieq [string]$info.sha256)) {
+                Write-Log 'asha256 与 DLL 的 sha256 相同，疑似服务端配置错误，本次跳过哈希校验' 'WARN'
+                $adaptHash = ''
+            }
+        }
 
         Write-Log ("服务端 build={0}" -f $info.build)
         Write-Log ("服务端 sha256={0}" -f $info.sha256)
+        if ($adaptHash) {
+            Write-Log ("服务端 asha256={0}" -f $adaptHash)
+        } else {
+            Write-Log '适配文件本次只做结构校验（无有效 asha256）' 'WARN'
+        }
         Write-Log ("服务端 url={0}" -f $info.url)
 
         # 每次运行都显示更新日志（无论是否需要更新）
@@ -276,7 +396,7 @@ if ($onlineMode) {
             $localHash = (Get-FileHash $cacheDll -Algorithm SHA256).Hash
             Write-Log ("本地缓存 sha256={0}" -f $localHash)
             if ($localHash -ieq [string]$info.sha256) {
-                Write-Log '本地 DLL 与服务器一致，直接使用' 'SUCCESS'
+                Write-Log ("本地 DLL 与服务器一致（build {0}），直接使用" -f $info.build) 'SUCCESS'
                 $needDownload = $false
                 $DllPath = $cacheDll
             } else {
@@ -314,10 +434,13 @@ if ($onlineMode) {
                 }
                 Move-Item -Path $tempDll -Destination $cacheDll -Force
                 $DllPath = $cacheDll
-                Write-Log ("DLL 已更新: {0}" -f $cacheDll) 'SUCCESS'
+                Write-Log ("DLL 已更新到 build {0}: {1}" -f $info.build, $cacheDll) 'SUCCESS'
             }
         }
     }
+
+    # 每次运行都同步并校验适配文件；DLL 注入时从自身目录读取
+    Update-AdaptationFile -Directory $cacheDir -ExpectedHash $adaptHash
 } elseif (-not $DllPath) {
     Write-Log '运行模式=本地（-L）' 'STEP'
     $releaseDirs = Get-ChildItem (Join-Path $PSScriptRoot 'bin\x64') -Directory -Filter 'Release*' -ErrorAction SilentlyContinue
@@ -333,6 +456,20 @@ if ($onlineMode) {
         throw "没有找到已编译的 WallpaperEnginePlus.dll（bin\x64\Release*\），请先编译或使用 -DllPath 指定。"
     }
     $DllPath = ($candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+
+    # 本地模式：把仓库里的 adaptation.json 放到 DLL 旁边供注入时读取
+    $scriptAdaptation = Join-Path $PSScriptRoot 'adaptation.json'
+    if (Test-Path $scriptAdaptation) {
+        $targetAdaptation = Join-Path (Split-Path $DllPath -Parent) 'adaptation.json'
+        try {
+            Copy-Item -Path $scriptAdaptation -Destination $targetAdaptation -Force
+            Write-Log ("适配文件已复制到 DLL 目录: {0}" -f $targetAdaptation)
+        } catch {
+            Write-Log ("复制 adaptation.json 失败: " + $_.Exception.Message) 'WARN'
+        }
+    } else {
+        Write-Log '未找到 adaptation.json，DLL 将使用内置默认适配数据' 'WARN'
+    }
 } else {
     Write-Log '运行模式=本地（-DllPath 指定）' 'STEP'
 }

@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <climits>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <new>
 #include <string>
 #include <vector>
@@ -27,25 +30,42 @@ namespace
     using AssignFn = void* (__fastcall*)(void* str, const char* data, size_t length);
     using KickFn = void  (__fastcall*)(void* self, char visible);
 
-    // wallpaperui.exe 2.8.0.42
-    constexpr uintptr_t kHandlerRva = 0x23650;      // OnBrowseWallpaperObjectMethodCall
-    constexpr uintptr_t kQueuePushRva = 0x448F0;    // 任务队列 push
-    constexpr uintptr_t kAssignRva = 0x4D0F0;       // std::string::assign
-    constexpr uintptr_t kKickRva = 0x3AAF0;         // 唤醒上传 worker
-
-    constexpr uintptr_t kRequestQueueOffset = 2944; // 待转码队列
-    constexpr uintptr_t kUploadQueueOffset = 2984;  // 直接上传队列
-    constexpr uintptr_t kTaskSourceOffset = 96;     // std::wstring 源文件（网页 index.html / 场景 scene.pkg）
-    constexpr uintptr_t kTaskTitleOffset = 128;     // std::string 标题
-    constexpr uintptr_t kTaskFileOffset = 160;      // std::string 文件路径
+    // ---------------------------------------------------------------- 版本适配
+    // 优先读取 DLL 同目录的 adaptation.json；缺失或版本未知时使用内置的
+    // 2.9.0.23 默认值，并继续注入（仅提示，不阻止）。
+    constexpr uintptr_t kDefaultHandlerRva = 0x270B0;        // OnBrowseWallpaperObjectMethodCall
+    constexpr uintptr_t kDefaultQueuePushRva = 0x49A00;      // 任务队列 push
+    constexpr uintptr_t kDefaultAssignRva = 0x52410;         // std::string::assign
+    constexpr uintptr_t kDefaultKickRva = 0x3F770;           // 唤醒上传 worker
+    constexpr uintptr_t kDefaultUiHostGlobalRva = 0x8331158; // 全局 UI 宿主
+    constexpr char kDefaultLatestVersion[] = "2.9.0.23";
     constexpr size_t kMaxTaskPathLength = 32768;
 
-    // UI 宿主全局对象（wallpaperui.exe 2.8.0.42，qword_140BE19F0）
-    constexpr uintptr_t kUiHostGlobalRva = 0xBE19F0; // 全局 UI 宿主
-    constexpr uintptr_t kUiHostBrowserOffset = 328;  // +328 CEF 客户端（虚表 +88 = ExecuteJavaScriptAsync）
-    constexpr uintptr_t kUiHostWindowOffset = 336;   // +336 主窗口 HWND
-    constexpr uintptr_t kUiHostClosingOffset = 513;  // +513 关闭中标志
-    constexpr uintptr_t kExecuteScriptSlot = 88;     // 浏览器对象虚表槽
+    struct Adaptation
+    {
+        std::wstring moduleName = L"wallpaperui.dll"; // 锚点所在模块（2.9+ 在 DLL，旧版在 exe）
+        uintptr_t handlerRva = kDefaultHandlerRva;
+        uintptr_t queuePushRva = kDefaultQueuePushRva;
+        uintptr_t assignRva = kDefaultAssignRva;
+        uintptr_t kickRva = kDefaultKickRva;
+        uintptr_t requestQueueOffset = 4512; // 待转码队列（0x11A0）
+        uintptr_t uploadQueueOffset = 4552;  // 直接上传队列（0x11C8）
+        uintptr_t taskSourceOffset = 96;     // std::wstring 源文件（网页 index.html / 场景 scene.pkg）
+        uintptr_t taskTitleOffset = 128;     // std::string 标题
+        uintptr_t taskFileOffset = 160;      // std::string 文件路径
+        uintptr_t uiHostGlobalRva = kDefaultUiHostGlobalRva;
+        uintptr_t uiHostBrowserOffset = 456; // 浏览器对象（2.9: host+456）
+        uintptr_t uiHostWindowOffset = 464;  // 2.9: host+464 主窗口 HWND（0 表示枚举查找）
+        uintptr_t uiHostClosingOffset = 0;   // 0 表示用 IsWindow 判断
+        uintptr_t executeScriptSlot = 88;    // 浏览器对象虚表槽（旧版）
+        uintptr_t executeScriptRva = 0x2FD560; // 新版可直接调用 ExecuteJavaScriptAsync
+    };
+
+    Adaptation g_adapt;
+    std::string g_runningVersion;      // 当前 UI 模块版本，如 2.9.0.23
+    std::string g_latestVersion;       // adaptation.json 中的 latest
+    bool g_adaptationLoaded = false;   // 是否成功从文件读取到可用适配表
+    bool g_adaptationVersionMatched = false; // 是否命中当前版本的专属表
 
     HandlerFn g_originalHandler = nullptr;
     QueuePushFn g_originalQueuePush = nullptr;
@@ -60,6 +80,7 @@ namespace
     MoveFileExWFn g_originalMoveFileExW = nullptr;
 
     std::atomic<void*> g_self{ nullptr };
+    std::atomic<HWND> g_mainWindow{ nullptr };
     // handler 与队列 push 在同一 UI 线程同步调用，用它区分“导出 mpkg”和“发送至移动设备”
     thread_local std::string g_currentMethod;
     std::wstring g_logPath;
@@ -87,6 +108,14 @@ namespace
         }
     }
 
+    std::wstring HexValue(uintptr_t value)
+    {
+        wchar_t buffer[32] = {};
+        swprintf_s(buffer, L"0x%llX",
+                   static_cast<unsigned long long>(value));
+        return buffer;
+    }
+
     fs::path GetInstallDir()
     {
         wchar_t path[MAX_PATH] = {};
@@ -98,6 +127,416 @@ namespace
 
         // ...\wallpaper_engine\bin\wallpaperui.exe -> ...\wallpaper_engine
         return fs::path(path).parent_path().parent_path();
+    }
+
+    // ---------------------------------------------------------------- 适配文件
+
+    std::wstring AsciiToWide(const std::string& text)
+    {
+        return std::wstring(text.begin(), text.end());
+    }
+
+    std::string FormatVersion(DWORD ms, DWORD ls)
+    {
+        return std::to_string(HIWORD(ms)) + "." + std::to_string(LOWORD(ms)) + "." +
+               std::to_string(HIWORD(ls)) + "." + std::to_string(LOWORD(ls));
+    }
+
+    std::string GetRunningFileVersion(const wchar_t* path)
+    {
+        DWORD dummy = 0;
+        const DWORD size = GetFileVersionInfoSizeW(path, &dummy);
+        if (size == 0)
+        {
+            return {};
+        }
+
+        std::vector<BYTE> data(size);
+        if (!GetFileVersionInfoW(path, 0, size, data.data()))
+        {
+            return {};
+        }
+
+        VS_FIXEDFILEINFO* info = nullptr;
+        UINT length = 0;
+        if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info),
+                            &length) ||
+            info == nullptr)
+        {
+            return {};
+        }
+
+        return FormatVersion(info->dwFileVersionMS, info->dwFileVersionLS);
+    }
+
+    /** 2.9+ 的 UI 逻辑在 wallpaperui.dll；旧版在 wallpaperui.exe。 */
+    std::string DetectRunningVersion()
+    {
+        wchar_t path[MAX_PATH] = {};
+        HMODULE uiDll = GetModuleHandleW(L"wallpaperui.dll");
+        if (uiDll == nullptr)
+        {
+            const fs::path dllPath = GetInstallDir() / L"bin" / L"wallpaperui.dll";
+            if (fs::exists(dllPath))
+            {
+                for (int i = 0; i < 100 && uiDll == nullptr; ++i)
+                {
+                    Sleep(100);
+                    uiDll = GetModuleHandleW(L"wallpaperui.dll");
+                }
+            }
+        }
+
+        if (uiDll != nullptr && GetModuleFileNameW(uiDll, path, MAX_PATH) > 0)
+        {
+            std::string version = GetRunningFileVersion(path);
+            if (!version.empty())
+            {
+                return version;
+            }
+        }
+
+        if (GetModuleFileNameW(nullptr, path, MAX_PATH) > 0)
+        {
+            return GetRunningFileVersion(path);
+        }
+        return {};
+    }
+
+    /** 取本 DLL 所在目录（不是被注入进程的 exe 目录）。 */
+    fs::path GetSelfDirectory()    {
+        HMODULE module = nullptr;
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&GetSelfDirectory), &module) ||
+            module == nullptr)
+        {
+            return {};
+        }
+
+        wchar_t path[MAX_PATH] = {};
+        if (GetModuleFileNameW(module, path, MAX_PATH) == 0)
+        {
+            return {};
+        }
+        return fs::path(path).parent_path();
+    }
+
+    size_t FindJsonKey(const std::string& json, size_t start, const char* key)
+    {
+        const std::string needle = std::string("\"") + key + "\"";
+        return json.find(needle, start);
+    }
+
+    size_t SkipJsonSpace(const std::string& json, size_t pos)
+    {
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' ||
+                                     json[pos] == '\r' || json[pos] == '\n'))
+        {
+            ++pos;
+        }
+        return pos;
+    }
+
+    bool ReadJsonStringAt(const std::string& json, size_t keyPos, std::string& out)
+    {
+        const size_t colon = json.find(':', keyPos);
+        if (colon == std::string::npos)
+        {
+            return false;
+        }
+
+        const size_t begin = SkipJsonSpace(json, colon + 1);
+        if (begin >= json.size() || json[begin] != '"')
+        {
+            return false;
+        }
+
+        const size_t end = json.find('"', begin + 1);
+        if (end == std::string::npos)
+        {
+            return false;
+        }
+
+        out.assign(json, begin + 1, end - begin - 1);
+        return true;
+    }
+
+    bool ReadJsonUIntAt(const std::string& json, size_t keyPos, uintptr_t& out)
+    {
+        const size_t colon = json.find(':', keyPos);
+        if (colon == std::string::npos)
+        {
+            return false;
+        }
+
+        size_t pos = SkipJsonSpace(json, colon + 1);
+        std::string token;
+        if (pos < json.size() && json[pos] == '"')
+        {
+            const size_t end = json.find('"', pos + 1);
+            if (end == std::string::npos)
+            {
+                return false;
+            }
+            token.assign(json, pos + 1, end - pos - 1);
+        }
+        else
+        {
+            const size_t begin = pos;
+            while (pos < json.size() &&
+                   (std::isxdigit(static_cast<unsigned char>(json[pos])) ||
+                    json[pos] == 'x' || json[pos] == 'X'))
+            {
+                ++pos;
+            }
+            token.assign(json, begin, pos - begin);
+        }
+
+        if (token.empty())
+        {
+            return false;
+        }
+
+        char* end = nullptr;
+        const unsigned long long value = std::strtoull(token.c_str(), &end, 0);
+        if (end == token.c_str())
+        {
+            return false;
+        }
+
+        out = static_cast<uintptr_t>(value);
+        return true;
+    }
+
+    /** 从 keyPos 之后找第一个 JSON 对象，按花括号配对返回完整对象文本。 */
+    bool ExtractJsonObject(const std::string& json, size_t keyPos, std::string& object)
+    {
+        const size_t open = json.find('{', keyPos);
+        if (open == std::string::npos)
+        {
+            return false;
+        }
+
+        int depth = 0;
+        bool inString = false;
+        for (size_t i = open; i < json.size(); ++i)
+        {
+            const char c = json[i];
+            if (inString)
+            {
+                if (c == '\\')
+                {
+                    ++i;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inString = true;
+            }
+            else if (c == '{')
+            {
+                ++depth;
+            }
+            else if (c == '}')
+            {
+                --depth;
+                if (depth == 0)
+                {
+                    object.assign(json, open, i - open + 1);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool FindVersionObject(const std::string& json, const std::string& version,
+                           std::string& object)
+    {
+        if (version.empty())
+        {
+            return false;
+        }
+
+        const size_t versionsKey = FindJsonKey(json, 0, "versions");
+        if (versionsKey == std::string::npos)
+        {
+            return false;
+        }
+
+        const size_t key = FindJsonKey(json, versionsKey, version.c_str());
+        if (key == std::string::npos)
+        {
+            return false;
+        }
+
+        return ExtractJsonObject(json, key, object);
+    }
+
+    void ApplyAdaptationValue(const std::string& block, const char* key,
+                              uintptr_t& target)
+    {
+        const size_t pos = FindJsonKey(block, 0, key);
+        if (pos == std::string::npos)
+        {
+            return;
+        }
+
+        uintptr_t value = 0;
+        if (ReadJsonUIntAt(block, pos, value))
+        {
+            target = value;
+        }
+    }
+
+    void ApplyAdaptationString(const std::string& block, const char* key,
+                               std::wstring& target)
+    {
+        const size_t pos = FindJsonKey(block, 0, key);
+        if (pos == std::string::npos)
+        {
+            return;
+        }
+
+        std::string value;
+        if (ReadJsonStringAt(block, pos, value) && !value.empty())
+        {
+            target = AsciiToWide(value);
+        }
+    }
+
+    void ParseAdaptationBlock(const std::string& block, Adaptation& adapt)
+    {
+        ApplyAdaptationString(block, "module", adapt.moduleName);
+        ApplyAdaptationValue(block, "handlerRva", adapt.handlerRva);
+        ApplyAdaptationValue(block, "queuePushRva", adapt.queuePushRva);
+        ApplyAdaptationValue(block, "assignRva", adapt.assignRva);
+        ApplyAdaptationValue(block, "kickRva", adapt.kickRva);
+        ApplyAdaptationValue(block, "requestQueueOffset", adapt.requestQueueOffset);
+        ApplyAdaptationValue(block, "uploadQueueOffset", adapt.uploadQueueOffset);
+        ApplyAdaptationValue(block, "taskSourceOffset", adapt.taskSourceOffset);
+        ApplyAdaptationValue(block, "taskTitleOffset", adapt.taskTitleOffset);
+        ApplyAdaptationValue(block, "taskFileOffset", adapt.taskFileOffset);
+        ApplyAdaptationValue(block, "uiHostGlobalRva", adapt.uiHostGlobalRva);
+        ApplyAdaptationValue(block, "uiHostBrowserOffset", adapt.uiHostBrowserOffset);
+        ApplyAdaptationValue(block, "uiHostWindowOffset", adapt.uiHostWindowOffset);
+        ApplyAdaptationValue(block, "uiHostClosingOffset", adapt.uiHostClosingOffset);
+        ApplyAdaptationValue(block, "executeScriptSlot", adapt.executeScriptSlot);
+        ApplyAdaptationValue(block, "executeScriptRva", adapt.executeScriptRva);
+    }
+
+    bool ReadAdaptationJson(std::string& text)
+    {
+        const fs::path dir = GetSelfDirectory();
+        if (dir.empty())
+        {
+            return false;
+        }
+
+        std::ifstream in(dir / L"adaptation.json", std::ios::binary);
+        if (!in)
+        {
+            return false;
+        }
+
+        text.assign(std::istreambuf_iterator<char>(in),
+                    std::istreambuf_iterator<char>());
+        if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+            static_cast<unsigned char>(text[1]) == 0xBB &&
+            static_cast<unsigned char>(text[2]) == 0xBF)
+        {
+            text.erase(0, 3);
+        }
+        return !text.empty();
+    }
+
+    void LogAdaptation()
+    {
+        Log(L"adaptation: version=" +
+            AsciiToWide(g_runningVersion.empty() ? "unknown" : g_runningVersion) +
+            L" latest=" + AsciiToWide(g_latestVersion) +
+            L" source=" + (g_adaptationLoaded
+                               ? (g_adaptationVersionMatched ? L"exact" : L"latest-table")
+                               : L"builtin") +
+            L" handler=0x" + [](uintptr_t v)
+        {
+            wchar_t buffer[32] = {};
+            swprintf_s(buffer, L"%llX", static_cast<unsigned long long>(v));
+            return std::wstring(buffer);
+        }(g_adapt.handlerRva));
+    }
+
+    void LoadAdaptation()
+    {
+        Adaptation adapt;
+        std::string json;
+        if (ReadAdaptationJson(json))
+        {
+            const size_t latestKey = FindJsonKey(json, 0, "latest");
+            if (latestKey != std::string::npos)
+            {
+                ReadJsonStringAt(json, latestKey, g_latestVersion);
+            }
+
+            std::string block;
+            g_adaptationVersionMatched = FindVersionObject(json, g_runningVersion, block);
+            if (!g_adaptationVersionMatched && !g_latestVersion.empty())
+            {
+                // 没有当前版本的专属表时，回退到 latest 表（正常注入）
+                std::string latestBlock;
+                if (FindVersionObject(json, g_latestVersion, latestBlock))
+                {
+                    block.swap(latestBlock);
+                    Log(L"adaptation: no table for " + AsciiToWide(g_runningVersion) +
+                        L", fallback to latest table " + AsciiToWide(g_latestVersion));
+                }
+            }
+
+            if (!block.empty())
+            {
+                ParseAdaptationBlock(block, adapt);
+                g_adaptationLoaded = true;
+            }
+            else
+            {
+                Log(L"adaptation: no usable table in adaptation.json, use built-in defaults");
+            }
+        }
+        else
+        {
+            Log(L"adaptation: adaptation.json not found beside DLL, use built-in defaults");
+        }
+
+        g_adapt = adapt;
+        if (g_latestVersion.empty())
+        {
+            g_latestVersion = kDefaultLatestVersion;
+        }
+        LogAdaptation();
+    }
+
+    void ShowVersionWarning()
+    {
+        std::wstring message =
+            L"当前 Wallpaper Engine 版本：" +
+            AsciiToWide(g_runningVersion.empty() ? "未知" : g_runningVersion) +
+            L"\n最新适配版本：" + AsciiToWide(g_latestVersion) +
+            L"\n\n将继续正常注入，但部分功能可能异常。\n请关注 WallpaperEnginePlus 的适配更新。";
+        if (!g_adaptationLoaded)
+        {
+            message += L"\n\n未找到可用的 adaptation.json，已使用 DLL 内置配置。";
+        }
+
+        MessageBoxW(nullptr, message.c_str(), L"WallpaperEnginePlus 版本提示",
+                    MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
     }
 
     std::wstring Utf8ToWide(const char* text, size_t length)
@@ -485,7 +924,7 @@ namespace
     void EnsureWebTitle(void* task, const fs::path& entryPath)
     {
         auto* title = reinterpret_cast<MsString*>(
-            static_cast<char*>(task) + kTaskTitleOffset);
+            static_cast<char*>(task) + g_adapt.taskTitleOffset);
 
         bool empty = title->size == 0;
         if (!empty && title->size < 256)
@@ -511,7 +950,7 @@ namespace
             return;
         }
 
-        g_assignString(static_cast<char*>(task) + kTaskTitleOffset,
+        g_assignString(static_cast<char*>(task) + g_adapt.taskTitleOffset,
                        utf8.c_str(), utf8.size());
         Log(L"web title -> " + name);
     }
@@ -610,11 +1049,127 @@ namespace
         return result;
     }
 
+    bool IsReadableMemory(const void* address, size_t size)
+    {
+        if (address == nullptr || size == 0)
+        {
+            return false;
+        }
+
+        MEMORY_BASIC_INFORMATION info = {};
+        if (VirtualQuery(address, &info, sizeof(info)) == 0 ||
+            info.State != MEM_COMMIT ||
+            (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
+        {
+            return false;
+        }
+
+        const uintptr_t begin = reinterpret_cast<uintptr_t>(address);
+        const uintptr_t end =
+            reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+        return begin + size <= end;
+    }
+
+    HMODULE GetTargetModule()
+    {
+        HMODULE module = GetModuleHandleW(g_adapt.moduleName.c_str());
+        if (module != nullptr)
+        {
+            return module;
+        }
+        // 只有旧版以 exe 为锚点时才回退；新版 DLL 未加载时必须放弃注入
+        if (_wcsicmp(g_adapt.moduleName.c_str(), L"wallpaperui.exe") == 0)
+        {
+            return GetModuleHandleW(nullptr);
+        }
+        return nullptr;
+    }
+
+    struct FindWindowContext
+    {
+        DWORD pid = 0;
+        HWND best = nullptr;
+        LONG bestArea = 0;
+    };
+
+    BOOL CALLBACK EnumProcessWindows(HWND hwnd, LPARAM lParam)
+    {
+        auto* context = reinterpret_cast<FindWindowContext*>(lParam);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != context->pid || !IsWindowVisible(hwnd))
+        {
+            return TRUE;
+        }
+
+        RECT rect = {};
+        if (!GetClientRect(hwnd, &rect))
+        {
+            return TRUE;
+        }
+        const LONG area = (rect.right - rect.left) * (rect.bottom - rect.top);
+        if (area > context->bestArea)
+        {
+            context->bestArea = area;
+            context->best = hwnd;
+        }
+        return TRUE;
+    }
+
+    /** 2.9+ 宿主不再暴露固定 HWND 偏移时，按进程枚举最大可见窗口。 */
+    HWND FindMainWindow()
+    {
+        HWND cached = g_mainWindow.load(std::memory_order_acquire);
+        if (cached != nullptr && IsWindow(cached))
+        {
+            return cached;
+        }
+
+        FindWindowContext context;
+        context.pid = GetCurrentProcessId();
+        EnumWindows(&EnumProcessWindows, reinterpret_cast<LPARAM>(&context));
+        if (context.best != nullptr)
+        {
+            g_mainWindow.store(context.best, std::memory_order_release);
+        }
+        return context.best;
+    }
+
+    HWND GetHostWindow(void* host)
+    {
+        if (host != nullptr && g_adapt.uiHostWindowOffset != 0)
+        {
+            HWND candidate = *reinterpret_cast<HWND*>(
+                static_cast<char*>(host) + g_adapt.uiHostWindowOffset);
+            if (candidate != nullptr && IsWindow(candidate))
+            {
+                return candidate;
+            }
+        }
+        return FindMainWindow();
+    }
+
     void* GetUiHost()
     {
-        const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        auto* slot = reinterpret_cast<void**>(base + kUiHostGlobalRva);
-        return *slot;
+        HMODULE module = GetTargetModule();
+        if (module == nullptr)
+        {
+            return nullptr;
+        }
+        const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+
+        auto* slot = reinterpret_cast<void**>(base + g_adapt.uiHostGlobalRva);
+        if (!IsReadableMemory(slot, sizeof(void*)))
+        {
+            return nullptr;
+        }
+
+        void* host = *slot;
+        if (!IsReadableMemory(host, 0x1000))
+        {
+            return nullptr;
+        }
+        return host;
     }
 
     /** 调用游戏自带的 ExecuteJavaScriptAsync（与原生回调走同一条 CEF 通道）。 */
@@ -628,30 +1183,46 @@ namespace
         }
 
         char* hostBytes = static_cast<char*>(host);
-        if (*reinterpret_cast<unsigned char*>(hostBytes + kUiHostClosingOffset) != 0)
+        if (g_adapt.uiHostClosingOffset != 0 &&
+            *reinterpret_cast<unsigned char*>(hostBytes + g_adapt.uiHostClosingOffset) != 0)
         {
             Log(L"ui script: UI closing (" + std::wstring(tag) + L")");
             return;
         }
 
-        void* browser = *reinterpret_cast<void**>(hostBytes + kUiHostBrowserOffset);
-        if (browser == nullptr)
+        void* browser = *reinterpret_cast<void**>(hostBytes + g_adapt.uiHostBrowserOffset);
+        if (!IsReadableMemory(browser, 0x100))
         {
-            Log(L"ui script: browser null (" + std::wstring(tag) + L")");
-            return;
-        }
-
-        void** vtable = *reinterpret_cast<void***>(browser);
-        if (vtable == nullptr)
-        {
+            Log(L"ui script: browser invalid (" + std::wstring(tag) + L")");
             return;
         }
 
         using ExecuteScriptFn = void(__fastcall*)(void*, std::string*);
-        auto execute = reinterpret_cast<ExecuteScriptFn>(
-            vtable[kExecuteScriptSlot / sizeof(void*)]);
+        HMODULE module = GetTargetModule();
+        void* directFn = nullptr;
+        if (g_adapt.executeScriptRva != 0 && module != nullptr)
+        {
+            directFn = reinterpret_cast<void*>(
+                reinterpret_cast<uintptr_t>(module) + g_adapt.executeScriptRva);
+        }
+
+        void** vtable = *reinterpret_cast<void***>(browser);
+        void* slotFn = nullptr;
+        if (IsReadableMemory(vtable,
+                             g_adapt.executeScriptSlot + sizeof(void*)))
+        {
+            slotFn = vtable[g_adapt.executeScriptSlot / sizeof(void*)];
+        }
+        Log(L"ui script: browser=" + HexValue(reinterpret_cast<uintptr_t>(browser)) +
+            L" vtable=" + HexValue(reinterpret_cast<uintptr_t>(vtable)) +
+            L" slot=" + HexValue(reinterpret_cast<uintptr_t>(slotFn)) +
+            L" direct=" + HexValue(reinterpret_cast<uintptr_t>(directFn)));
+
+        ExecuteScriptFn execute = reinterpret_cast<ExecuteScriptFn>(
+            directFn != nullptr ? directFn : slotFn);
         if (execute == nullptr)
         {
+            Log(L"ui script: no execute function (" + std::wstring(tag) + L")");
             return;
         }
 
@@ -798,12 +1369,15 @@ namespace
             if (host != nullptr)
             {
                 char* hostBytes = static_cast<char*>(host);
-                if (*reinterpret_cast<unsigned char*>(hostBytes + kUiHostClosingOffset) == 0)
+                const bool closing =
+                    g_adapt.uiHostClosingOffset != 0 &&
+                    *reinterpret_cast<unsigned char*>(
+                        hostBytes + g_adapt.uiHostClosingOffset) != 0;
+                if (!closing)
                 {
-                    HWND candidate = *reinterpret_cast<HWND*>(
-                        hostBytes + kUiHostWindowOffset);
+                    HWND candidate = GetHostWindow(host);
                     void* browser = *reinterpret_cast<void**>(
-                        hostBytes + kUiHostBrowserOffset);
+                        hostBytes + g_adapt.uiHostBrowserOffset);
                     if (candidate != nullptr && IsWindow(candidate) && browser != nullptr)
                     {
                         window = candidate;
@@ -1037,8 +1611,7 @@ namespace
         void* host = GetUiHost();
         if (host != nullptr)
         {
-            owner = *reinterpret_cast<HWND*>(
-                static_cast<char*>(host) + kUiHostWindowOffset);
+            owner = GetHostWindow(host);
         }
 
         auto* context = new (std::nothrow) AboutWindowContext();
@@ -1525,7 +2098,7 @@ namespace
      */
     void TryConvertSceneMpkg(void* task)
     {
-        const std::string fileName = ReadTaskString(task, kTaskFileOffset);
+        const std::string fileName = ReadTaskString(task, g_adapt.taskFileOffset);
         if (fileName.empty() ||
             !EndsWithInsensitive(fileName.c_str(), fileName.size(), ".mpkg"))
         {
@@ -1533,7 +2106,7 @@ namespace
         }
 
         auto* source = reinterpret_cast<MsWString*>(
-            static_cast<char*>(task) + kTaskSourceOffset);
+            static_cast<char*>(task) + g_adapt.taskSourceOffset);
         if (source->size == 0 || source->size > kMaxTaskPathLength)
         {
             return;
@@ -1606,7 +2179,7 @@ namespace
         {
             return;
         }
-        g_assignString(static_cast<char*>(task) + kTaskFileOffset,
+        g_assignString(static_cast<char*>(task) + g_adapt.taskFileOffset,
                        outputUtf8.c_str(), outputUtf8.size());
         Log(L"scene mpkg -> " + outputPath.wstring());
     }
@@ -1641,13 +2214,13 @@ namespace
 
         // 上传队列：转码完成后，先把场景 mpkg 合并成带音频的 WEP_ 版本
         if (self != nullptr && task != nullptr &&
-            queue == static_cast<char*>(self) + kUploadQueueOffset)
+            queue == static_cast<char*>(self) + g_adapt.uploadQueueOffset)
         {
             TryConvertSceneMpkg(task);
         }
 
         if (self != nullptr && task != nullptr &&
-            queue == static_cast<char*>(self) + kRequestQueueOffset)
+            queue == static_cast<char*>(self) + g_adapt.requestQueueOffset)
         {
             Log(L"queue2944 method=" +
                 Utf8ToWide(g_currentMethod.c_str(), g_currentMethod.size()));
@@ -1689,11 +2262,11 @@ namespace
                     {
                         // 发送至移动设备：把待发送文件替换成 ZIP，跳过转码队列
                         g_assignString(
-                            static_cast<char*>(task) + kTaskFileOffset,
+                            static_cast<char*>(task) + g_adapt.taskFileOffset,
                             zipPath.c_str(), zipPath.size());
 
                         const __int64 result = g_originalQueuePush(
-                            static_cast<char*>(self) + kUploadQueueOffset, task);
+                            static_cast<char*>(self) + g_adapt.uploadQueueOffset, task);
 
                         g_kickWorker(self, 1);
                         Log(L"web zip -> " +
@@ -1707,51 +2280,20 @@ namespace
         return g_originalQueuePush(queue, task);
     }
 
-    bool CheckSupportedVersion()
-    {
-        wchar_t path[MAX_PATH] = {};
-        if (GetModuleFileNameW(nullptr, path, MAX_PATH) == 0)
-        {
-            return false;
-        }
-
-        DWORD dummy = 0;
-        const DWORD size = GetFileVersionInfoSizeW(path, &dummy);
-        if (size == 0)
-        {
-            return false;
-        }
-
-        std::vector<BYTE> data(size);
-        if (!GetFileVersionInfoW(path, 0, size, data.data()))
-        {
-            return false;
-        }
-
-        VS_FIXEDFILEINFO* info = nullptr;
-        UINT length = 0;
-        if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &length) ||
-            info == nullptr)
-        {
-            return false;
-        }
-
-        // 2.8.0.42
-        return info->dwFileVersionMS == 0x00020008u &&
-               info->dwFileVersionLS == 0x0000002Au;
-    }
-
     DWORD WINAPI InitThread(LPVOID)
     {
         g_logPath = (GetInstallDir() / L"we_web_hook.log").wstring();
         Log(L"================ WallpaperEnginePlus module loaded ================");
-        Log(L"build=r12 pid=" + std::to_wstring(GetCurrentProcessId()));
+        Log(L"build=r15 pid=" + std::to_wstring(GetCurrentProcessId()));
 
         wchar_t modulePath[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, modulePath, MAX_PATH) > 0)
         {
             Log(L"process=" + std::wstring(modulePath));
         }
+        g_runningVersion = DetectRunningVersion();
+        Log(L"wallpaperui version=" +
+            AsciiToWide(g_runningVersion.empty() ? "unknown" : g_runningVersion));
 
         const wchar_t* commandLine = GetCommandLineW();
         if (commandLine != nullptr)
@@ -1770,17 +2312,19 @@ namespace
             return 0;
         }
 
-        if (!CheckSupportedVersion())
+        // 读取 DLL 同目录的 adaptation.json；失败时使用内置默认值并继续
+        LoadAdaptation();
+
+        const uintptr_t base = reinterpret_cast<uintptr_t>(GetTargetModule());
+        if (base == 0)
         {
-            Log(L"unsupported wallpaperui.exe version, skip (expect 2.8.0.42)");
+            Log(L"target module not loaded: " + g_adapt.moduleName);
             return 0;
         }
-        Log(L"version check passed (2.8.0.42)");
-
-        const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        Log(L"module base=" + std::to_wstring(static_cast<unsigned long long>(base)));
-        g_assignString = reinterpret_cast<AssignFn>(base + kAssignRva);
-        g_kickWorker = reinterpret_cast<KickFn>(base + kKickRva);
+        Log(L"module=" + g_adapt.moduleName + L" base=" +
+            std::to_wstring(static_cast<unsigned long long>(base)));
+        g_assignString = reinterpret_cast<AssignFn>(base + g_adapt.assignRva);
+        g_kickWorker = reinterpret_cast<KickFn>(base + g_adapt.kickRva);
 
         const MH_STATUS initStatus = MH_Initialize();
         if (initStatus != MH_OK)
@@ -1791,11 +2335,11 @@ namespace
         }
 
         const MH_STATUS handlerStatus = MH_CreateHook(
-            reinterpret_cast<void*>(base + kHandlerRva),
+            reinterpret_cast<void*>(base + g_adapt.handlerRva),
             &HookHandler,
             reinterpret_cast<void**>(&g_originalHandler));
         const MH_STATUS queueStatus = MH_CreateHook(
-            reinterpret_cast<void*>(base + kQueuePushRva),
+            reinterpret_cast<void*>(base + g_adapt.queuePushRva),
             &HookQueuePush,
             reinterpret_cast<void**>(&g_originalQueuePush));
 
@@ -1862,7 +2406,15 @@ namespace
         }
         Log(L"MH_EnableHook ok");
 
-        Log(L"hooks installed (build r13, rootScope web/mobile patch, detailed logs)");
+        Log(L"hooks installed (build r15, wallpaperui.dll module base, adaptation.json)");
+        if (g_runningVersion != g_latestVersion)
+        {
+            Log(L"version mismatch: running=" +
+                AsciiToWide(g_runningVersion.empty() ? "unknown" : g_runningVersion) +
+                L" latest=" + AsciiToWide(g_latestVersion) +
+                L", continue injection");
+            ShowVersionWarning();
+        }
         ShowInjectionToast();
         return 0;
     }
