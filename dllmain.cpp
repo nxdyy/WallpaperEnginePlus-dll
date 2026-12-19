@@ -33,12 +33,12 @@ namespace
     // ---------------------------------------------------------------- 版本适配
     // 优先读取 DLL 同目录的 adaptation.json；缺失或版本未知时使用内置的
     // 2.9.0.23 默认值，并继续注入（仅提示，不阻止）。
-    constexpr uintptr_t kDefaultHandlerRva = 0x270B0;        // OnBrowseWallpaperObjectMethodCall
-    constexpr uintptr_t kDefaultQueuePushRva = 0x49A00;      // 任务队列 push
-    constexpr uintptr_t kDefaultAssignRva = 0x52410;         // std::string::assign
-    constexpr uintptr_t kDefaultKickRva = 0x3F770;           // 唤醒上传 worker
-    constexpr uintptr_t kDefaultUiHostGlobalRva = 0x8331158; // 全局 UI 宿主
-    constexpr char kDefaultLatestVersion[] = "2.9.0.23";
+    constexpr uintptr_t kDefaultHandlerRva = 0x270A0;        // OnBrowseWallpaperObjectMethodCall
+    constexpr uintptr_t kDefaultQueuePushRva = 0x499F0;      // 任务队列 push
+    constexpr uintptr_t kDefaultAssignRva = 0x52400;         // std::string::assign
+    constexpr uintptr_t kDefaultKickRva = 0x3F760;           // 唤醒上传 worker
+    constexpr uintptr_t kDefaultUiHostGlobalRva = 0x8382198; // 全局 UI 宿主
+    constexpr char kDefaultLatestVersion[] = "2.9.0.72";
     constexpr size_t kMaxTaskPathLength = 32768;
 
     struct Adaptation
@@ -58,7 +58,7 @@ namespace
         uintptr_t uiHostWindowOffset = 464;  // 2.9: host+464 主窗口 HWND（0 表示枚举查找）
         uintptr_t uiHostClosingOffset = 0;   // 0 表示用 IsWindow 判断
         uintptr_t executeScriptSlot = 88;    // 浏览器对象虚表槽（旧版）
-        uintptr_t executeScriptRva = 0x2FD560; // 新版可直接调用 ExecuteJavaScriptAsync
+        uintptr_t executeScriptRva = 0x2FD550; // 新版可直接调用 ExecuteJavaScriptAsync
     };
 
     Adaptation g_adapt;
@@ -1706,7 +1706,7 @@ namespace
         }
 
         char* data = GetMsStringData(value);
-        if (data == nullptr)
+        if (data == nullptr || IsBadReadPtr(data, value->size))
         {
             return {};
         }
@@ -1767,10 +1767,13 @@ namespace
     /**
      * 仅当目标设备在 config.json 里的名称以 [WEP] 开头时才启用声音修复，
      * 避免影响其他手机。
+     *
+     * config.json 里设备对象的字段顺序不固定（新版可能把 name 放在 id 前面），
+     * 因此按“包含该 id 的 JSON 对象”而不是“id 之后第一个 name”来匹配。
      */
     bool IsWepDevice(const std::string& deviceId)
     {
-        if (deviceId.empty())
+        if (deviceId.empty() || deviceId.size() > 256)
         {
             return false;
         }
@@ -1781,34 +1784,92 @@ namespace
             return false;
         }
 
+        // 从 JSON 对象文本里取出某个键对应的字符串值
+        auto stringValue = [](const std::string& object, const char* key,
+                              std::string& value) -> bool
+        {
+            const size_t keyPos = object.find(key);
+            if (keyPos == std::string::npos)
+            {
+                return false;
+            }
+            const size_t colon = object.find(':', keyPos + std::strlen(key));
+            if (colon == std::string::npos)
+            {
+                return false;
+            }
+            const size_t quote1 = object.find('"', colon + 1);
+            if (quote1 == std::string::npos)
+            {
+                return false;
+            }
+            const size_t quote2 = object.find('"', quote1 + 1);
+            if (quote2 == std::string::npos)
+            {
+                return false;
+            }
+            value.assign(object, quote1 + 1, quote2 - quote1 - 1);
+            return true;
+        };
+
         size_t pos = 0;
         while ((pos = config.find(deviceId, pos)) != std::string::npos)
         {
-            const size_t windowStart = pos > 96 ? pos - 96 : 0;
-            const std::string before = config.substr(windowStart, pos - windowStart);
-            if (before.find("\"id\"") != std::string::npos)
+            // 设备对象范围：包含该 id 的最内层 { ... }
+            const size_t objectStart = config.rfind('{', pos);
+            size_t objectEnd = config.find('}', pos);
+            if (objectStart == std::string::npos || objectEnd == std::string::npos ||
+                objectEnd <= objectStart || objectEnd - objectStart > 8192)
             {
-                const size_t nameKey = config.find("\"name\"", pos);
-                if (nameKey != std::string::npos && nameKey - pos < 4096)
-                {
-                    const size_t colon = config.find(':', nameKey);
-                    const size_t quote1 = colon == std::string::npos
-                        ? std::string::npos : config.find('"', colon + 1);
-                    const size_t quote2 = quote1 == std::string::npos
-                        ? std::string::npos : config.find('"', quote1 + 1);
-                    if (quote1 != std::string::npos && quote2 != std::string::npos)
-                    {
-                        const std::string name =
-                            config.substr(quote1 + 1, quote2 - quote1 - 1);
-                        if (StartsWithInsensitive(name, "[WEP]"))
-                        {
-                            return true;
-                        }
-                    }
-                }
+                pos += deviceId.size();
+                continue;
+            }
+
+            const std::string object =
+                config.substr(objectStart, objectEnd - objectStart + 1);
+            std::string id;
+            std::string name;
+            if (stringValue(object, "\"id\"", id) &&
+                stringValue(object, "\"name\"", name) &&
+                id == deviceId && StartsWithInsensitive(name, "[WEP]"))
+            {
+                return true;
             }
             pos += deviceId.size();
         }
+        return false;
+    }
+
+    /**
+     * 在任务对象的各个字符串字段里查找 [WEP] 设备 ID。
+     * 不同版本任务对象字段顺序可能调整，不能只信任固定偏移 +0。
+     */
+    bool TaskHasWepDevice(void* task)
+    {
+        static const uintptr_t kCandidates[] = {0, 32, 64, 128, 160};
+        std::wstring dumped;
+        for (const uintptr_t offset : kCandidates)
+        {
+            const std::string value = ReadTaskString(task, offset);
+            if (value.empty() || value.size() > 256)
+            {
+                continue;
+            }
+            if (!dumped.empty())
+            {
+                dumped += L", ";
+            }
+            dumped += L"+" + std::to_wstring(offset) + L"=\"" +
+                      Utf8ToWide(value.c_str(), value.size()) + L"\"";
+            if (IsWepDevice(value))
+            {
+                Log(L"scene mpkg: [WEP] device matched at task+" +
+                    std::to_wstring(offset));
+                return true;
+            }
+        }
+        Log(L"scene mpkg: no [WEP] device in task fields" +
+            (dumped.empty() ? std::wstring() : L" (" + dumped + L")"));
         return false;
     }
 
@@ -2148,8 +2209,7 @@ namespace
             return;
         }
 
-        const std::string deviceId = ReadTaskString(task, 0);
-        if (!IsWepDevice(deviceId))
+        if (!TaskHasWepDevice(task))
         {
             Log(L"scene mpkg: not a [WEP] device, skip audio merge");
             return;
@@ -2159,6 +2219,17 @@ namespace
         if (!mpkgPath.is_absolute())
         {
             mpkgPath = GetInstallDir() / L"projects" / L"temp" / L"mobile" / mpkgPath;
+        }
+        if (!fs::is_regular_file(mpkgPath, ec))
+        {
+            // 个别版本的任务文件字段只带文件名或带子目录，回退到转码输出目录按文件名查找
+            const fs::path fallback = GetInstallDir() / L"projects" / L"temp" / L"mobile" /
+                mpkgPath.filename();
+            if (fs::is_regular_file(fallback, ec))
+            {
+                mpkgPath = fallback;
+                Log(L"scene mpkg: fallback path " + mpkgPath.wstring());
+            }
         }
         if (!fs::is_regular_file(mpkgPath, ec))
         {
@@ -2284,7 +2355,7 @@ namespace
     {
         g_logPath = (GetInstallDir() / L"we_web_hook.log").wstring();
         Log(L"================ WallpaperEnginePlus module loaded ================");
-        Log(L"build=r15 pid=" + std::to_wstring(GetCurrentProcessId()));
+        Log(L"build=r16 pid=" + std::to_wstring(GetCurrentProcessId()));
 
         wchar_t modulePath[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, modulePath, MAX_PATH) > 0)
@@ -2406,7 +2477,7 @@ namespace
         }
         Log(L"MH_EnableHook ok");
 
-        Log(L"hooks installed (build r15, wallpaperui.dll module base, adaptation.json)");
+        Log(L"hooks installed (build r16, wallpaperui.dll module base, adaptation.json)");
         if (g_runningVersion != g_latestVersion)
         {
             Log(L"version mismatch: running=" +

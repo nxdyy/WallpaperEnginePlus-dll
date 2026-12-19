@@ -226,3 +226,61 @@
 作者主页：https://space.bilibili.com/660595349
 作者网址：https://www.nxdyy.cn/
 反馈bug请在github提交issues
+[2026-12-19 20:40:57.087] [STEP] ============================================================
+[2026-12-19 20:40:57.198] [STEP] WallpaperEnginePlus 注入脚本启动
+[2026-12-19 20:40:57.221] [INFO] PowerShell 版本=5.1.26100.9444 64位=True 用户=nxdyy
+[2026-12-19 20:40:57.228] [WARN] 已使用 -F 跳过本地脚本来源校验（在线模式仍会校验）
+[2026-12-19 20:40:57.269] [INFO] 管理员权限=False 会话ID=1
+[2026-12-19 20:40:57.274] [STEP] 运行模式=本地（-L）
+[2026-12-19 20:40:57.516] [INFO] 适配文件已复制到 DLL 目录: H:\WallpaperEnginePlus\WallpaperEnginePlus\bin\x64\Release_r16\adaptation.json
+[2026-12-19 20:40:57.707] [INFO] DLL 路径=H:\WallpaperEnginePlus\WallpaperEnginePlus\bin\x64\Release_r16\WallpaperEnginePlus.dll
+[2026-12-19 20:40:57.724] [INFO] DLL 大小=202240 字节 修改时间=2026/12/19 20:40:20
+[2026-12-19 20:40:57.729] [INFO] DLL SHA256=0D94886F09DA8D1C149C4A277AAF25D9B9ED023A5BC751317E19CBC1E53BAD53
+[2026-12-19 20:40:58.231] [STEP] 开始查找 wallpaperui.exe 浏览窗口进程
+[2026-12-19 20:40:58.918] [INFO] wallpaperui.exe 进程数量=6
+[2026-12-19 20:40:58.948] [INFO] 候选 PID=58148 weuimain=True browse=True 命令行=wallpaperui.exe -parentprocess 56908 -messagehandler WPEhandlerBrowseWallpapers  -weuimain -window browsewallpapers -buildv 20000900000072 -shadercompiler default -skin winter -language zh-chs -steamlanguage zh-chs -monitordetection managed -monitormap RAW~({"//./DISPLAY1":{"absx":0,"absy":0,"locati...
+[2026-12-19 20:40:58.954] [INFO] 候选 PID=52280 weuimain=False browse=False 命令行="H:\SteamLibrary\steamapps\common\wallpaper_engine\bin\wallpaperui.exe" --type=gpu-process --gpu-recent-crash-count=0 --disable-breakpad --use-angle=d3d11 --user-data-dir="H:\SteamLibrary\steamapps\common\wallpaper_engine\ui\uicache\browsewallpapers\base" --no-pre-read-main-dll --start-stack-profile...
+[2026-12-19 20:40:58.960] [INFO] 候选 PID=11104 weuimain=False browse=False 命令行="H:\SteamLibrary\steamapps\common\wallpaper_engine\bin\wallpaperui.exe" --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=none --use-angle=d3d11 --user-data-dir="H:\SteamLibrary\steamapps\common\wallpaper_engine\ui\uicache\browsewallpapers\base" --no-...
+[2026-12-19 20:40:58.963] [INFO] 候选 PID=54416 weuimain=False browse=False 命令行="H:\SteamLibrary\steamapps\common\wallpaper_engine\bin\wallpaperui.exe" --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=service --use-angle=d3d11 --user-data-dir="H:\SteamLibrary\steamapps\common\wallpaper_engine\ui\uicache\browsewallpapers\base" --...
+[2026-12-19 20:40:58.967] [INFO] 候选 PID=35360 weuimain=False browse=False 命令行="H:\SteamLibrary\steamapps\common\wallpaper_engine\bin\wallpaperui.exe" --type=renderer --user-data-dir="H:\SteamLibrary\steamapps\common\wallpaper_engine\ui\uicache\browsewallpapers\base" --no-pre-read-main-dll --user-data-dir="H:\SteamLibrary\steamapps\common\wallpaper_engine\ui\uicache\browsewall...
+[2026-12-19 20:40:58.974] [INFO] 候选 PID=54084 weuimain=False browse=False 命令行="H:\SteamLibrary\steamapps\common\wallpaper_engine\bin\wallpaperui.exe" --type=renderer --user-data-dir="H:\SteamLibrary\steamapps\common\wallpaper_engine\ui\uicache\browsewallpapers\base" --no-pre-read-main-dll --user-data-dir="H:\SteamLibrary\steamapps\common\wallpaper_engine\ui\uicache\browsewall...
+[2026-12-19 20:40:58.978] [INFO] 待注入目标数量=1
+[2026-12-19 20:40:59.006] [INFO] 目标 PID=58148 路径=H:\SteamLibrary\steamapps\common\wallpaper_engine\bin\wallpaperui.exe
+[2026-12-19 20:40:59.166] [INFO] 注入前 DLL 日志行数=618
+[2026-12-19 20:40:59.201] [INFO] 开始注入 PID=58148 DLL=H:\WallpaperEnginePlus\WallpaperEnginePlus\bin\x64\Release_r16\WallpaperEnginePlus.dll
+[2026-12-19 20:40:59.294] [INFO] OpenProcess 成功 PID=58148 handle=0xC10
+[2026-12-19 20:40:59.317] [INFO] 准备写入远程进程的 DLL 路径字节数=174
+[2026-12-19 20:40:59.328] [INFO] VirtualAllocEx 成功 远程地址=0x1A6DC160000
+[2026-12-19 20:40:59.345] [INFO] WriteProcessMemory 成功 写入=174 字节
+[2026-12-19 20:40:59.353] [INFO] LoadLibraryW 地址=0x7FFAD0E1EE30
+[2026-12-19 20:40:59.370] [INFO] CreateRemoteThread 成功 线程ID=27400
+[2026-12-19 20:40:59.380] [INFO] 等待远程线程结束 结果=0x0 (0=成功 0x102=超时)
+[2026-12-19 20:40:59.391] [INFO] LoadLibraryW 返回值=0x6A740000
+[2026-12-19 20:40:59.409] [INFO] VirtualFreeEx 结果=True
+[2026-12-19 20:40:59.414] [INFO] 已关闭进程句柄 PID=58148
+[2026-12-19 20:40:59.419] [SUCCESS] PID=58148 注入成功
+[2026-12-19 20:41:00.256] [INFO] DLL 日志=H:\SteamLibrary\steamapps\common\wallpaper_engine\we_web_hook.log 新增行数=15
+[2026-12-19 20:41:00.265] [INFO]   ================ WallpaperEnginePlus module loaded ================
+[2026-12-19 20:41:00.269] [INFO]   build=r16 pid=58148
+[2026-12-19 20:41:00.273] [INFO]   process=H:\SteamLibrary\steamapps\common\wallpaper_engine\bin\wallpaperui.exe
+[2026-12-19 20:41:00.276] [INFO]   wallpaperui version=2.9.0.72
+[2026-12-19 20:41:00.281] [INFO]   command line=wallpaperui.exe -parentprocess 56908 -messagehandler WPEhandlerBrowseWallpapers  -weuimain -window browsewallpapers -buildv 20000900000072 -shadercompiler default -skin winter -language zh-chs -steamlanguage zh-chs -monitordetection managed -monitormap RAW~({"//./DISPLAY1":{"absx":0,"absy":0,"locati...
+[2026-12-19 20:41:00.284] [INFO]   adaptation: version=2.9.0.72 latest=2.9.0.72 source=exact handler=0x270A0
+[2026-12-19 20:41:00.288] [INFO]   module=wallpaperui.dll base=140707055665152
+[2026-12-19 20:41:00.293] [INFO]   hooks ui: handler=0, queue=0
+[2026-12-19 20:41:00.297] [INFO]   hooks kernel32: CopyFileExW=0, CopyFileW=0, MoveFileExW=0
+[2026-12-19 20:41:00.302] [INFO]   hooks shell32: ShellExecuteW=0, ShellExecuteExW=0
+[2026-12-19 20:41:00.306] [INFO]   MH_EnableHook ok
+[2026-12-19 20:41:00.310] [INFO]   hooks installed (build r15, wallpaperui.dll module base, adaptation.json)
+[2026-12-19 20:41:00.314] [INFO]   toast: UI window found hwnd=3936550
+[2026-12-19 20:41:00.318] [INFO]   ui script: browser=0x1A6D8E53670 vtable=0x7FF8EB13D980 slot=0x7FF8EA41DF20 direct=0x7FF8EA41D550
+[2026-12-19 20:41:00.322] [INFO]   toast: posted to UI thread
+[2026-12-19 20:41:00.330] [SUCCESS] 完成：成功=1 总数=1
+[2026-12-19 20:41:00.335] [STEP] 详细日志: H:\WallpaperEnginePlus\WallpaperEnginePlus\wep_inject.log
+[2026-12-19 20:41:00.339] [SUCCESS] 注入完成。关闭壁纸引擎后，所有修改会随进程一起消失。
+本软件由哔哩哔哩up主内向的鱿鱼（uid：660595349）开发，软件完全免费。
+软件开源网址：https://github.com/nxdyy/WallpaperEnginePlus/
+软件下载地址：https://pan.nxdyy.cn/
+作者主页：https://space.bilibili.com/660595349
+作者网址：https://www.nxdyy.cn/
+反馈bug请在github提交issues

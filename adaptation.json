@@ -1,6 +1,24 @@
 {
-  "latest": "2.9.0.23",
+  "latest": "2.9.0.72",
   "versions": {
+    "2.9.0.72": {
+      "module": "wallpaperui.dll",
+      "handlerRva": "0x270A0",
+      "queuePushRva": "0x499F0",
+      "assignRva": "0x52400",
+      "kickRva": "0x3F760",
+      "uiHostGlobalRva": "0x8382198",
+      "executeScriptSlot": 88,
+      "executeScriptRva": "0x2FD550",
+      "uiHostBrowserOffset": 456,
+      "uiHostWindowOffset": 464,
+      "uiHostClosingOffset": 0,
+      "requestQueueOffset": 4512,
+      "uploadQueueOffset": 4552,
+      "taskSourceOffset": 96,
+      "taskTitleOffset": 128,
+      "taskFileOffset": 160
+    },
     "2.9.0.23": {
       "module": "wallpaperui.dll",
       "handlerRva": "0x270B0",
