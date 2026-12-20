@@ -17,7 +17,7 @@
 $ErrorActionPreference = "Stop"
 
 $AuthorInfoText = @"
-本软件由哔哩哔哩up主内向的鱿鱼（uid：660595349）开发，软件完全免费。
+本软件由哔哩哔哩up主电脑玩家叛军（uid：660595349）开发，软件完全免费。
 软件开源网址：https://github.com/nxdyy/WallpaperEnginePlus/
 软件下载地址：https://pan.nxdyy.cn/
 作者主页：https://space.bilibili.com/660595349

@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <new>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -2057,11 +2058,15 @@ namespace
     }
 
     /**
-     * 参考 pkg2mpkg.py：
-     * - 以电脑版 scene.pkg 为基础（保留音频与场景配置）
-     * - 纹理/着色器在移动版尺寸不同时使用移动版
-     * - project.json 使用移动版并修正 preview 指向动画 gif
-     * - 优先使用电脑版 preview.gif
+     * 合并电脑版 scene.pkg 与官方转码器生成的移动版 mpkg：
+     * - project.json 使用移动版并修正 preview 指向电脑版预览图
+     * - 同名条目一律优先使用移动版：官方转码器已适配移动端着色器/纹理/场景配置，
+     *   不能用“长度不同”判断是否替换（存在内容不同但字节数相同的文件，
+     *   例如 shaders/effects/vhs.frag）；scene.json 也必须用移动版，
+     *   否则会丢失 texturereduction，手机端按 1 倍尺寸读取已缩小的纹理会黑屏
+     * - 仅电脑版存在的条目（sounds/* 音频等）从电脑版保留
+     * - 仅移动版存在的条目（转码器额外写入的文件）也一并保留
+     * - 包魔数沿用官方移动版 mpkg 的版本号
      */
     bool BuildMergedSceneMpkg(const fs::path& pkgPath, const fs::path& mpkgPath,
                               const fs::path& wallpaperDir, const fs::path& outputPath)
@@ -2119,27 +2124,33 @@ namespace
             output.push_back({previewName, previewData.data(), previewData.size()});
         }
 
+        std::set<std::string> emitted;
+        emitted.insert("project.json");
+        if (!previewName.empty())
+        {
+            emitted.insert(previewName);
+        }
+
+        // 电脑版条目：同名条目优先取移动版（移动端适配版本），
+        // 仅电脑版有的条目（音频等）原样保留
+        size_t mobileAdapted = 0;
         for (const auto& entry : pkg.entries)
         {
-            if (entry.path == "project.json" || entry.path == previewName)
+            if (!emitted.insert(entry.path).second)
             {
-                continue; // 使用上面修复过的版本
+                continue; // project.json / preview 已单独处理
             }
 
-            const PkgEntry* mobile = FindPkgEntry(mpkg, entry.path.c_str());
-            bool useMobile = false;
-            if (mobile != nullptr && mobile->length != entry.length)
-            {
-                useMobile =
-                    EndsWithInsensitive(entry.path.c_str(), entry.path.size(), ".tex") ||
-                    EndsWithInsensitive(entry.path.c_str(), entry.path.size(), ".frag") ||
-                    EndsWithInsensitive(entry.path.c_str(), entry.path.size(), ".vert");
-            }
-
-            if (useMobile)
+            if (const PkgEntry* mobile = FindPkgEntry(mpkg, entry.path.c_str()))
             {
                 output.push_back({entry.path, mpkg.EntryData(*mobile),
                                   static_cast<size_t>(mobile->length)});
+                if (mobile->length != entry.length ||
+                    std::memcmp(mpkg.EntryData(*mobile), pkg.EntryData(entry),
+                                static_cast<size_t>(entry.length)) != 0)
+                {
+                    ++mobileAdapted;
+                }
             }
             else
             {
@@ -2148,9 +2159,26 @@ namespace
             }
         }
 
+        // 仅移动版存在的条目（转码器额外写入的文件）也要保留，避免 project.json 引用缺失
+        size_t mobileOnly = 0;
+        for (const auto& entry : mpkg.entries)
+        {
+            if (!emitted.insert(entry.path).second)
+            {
+                continue;
+            }
+            output.push_back({entry.path, mpkg.EntryData(entry),
+                              static_cast<size_t>(entry.length)});
+            ++mobileOnly;
+        }
+
+        const std::string magic = mpkg.magic.empty() ? "PKGM0020" : mpkg.magic;
         Log(L"mpkg merge: entries=" + std::to_wstring(output.size()) +
+            L" mobile=" + std::to_wstring(mobileAdapted) +
+            L" mobile_only=" + std::to_wstring(mobileOnly) +
+            L" magic=" + Utf8ToWide(magic.c_str(), magic.size()) +
             L" preview=" + Utf8ToWide(previewName.c_str(), previewName.size()));
-        return WriteMergedPkg(outputPath, "PKGM0020", output);
+        return WriteMergedPkg(outputPath, magic, output);
     }
 
     /**
@@ -2355,7 +2383,7 @@ namespace
     {
         g_logPath = (GetInstallDir() / L"we_web_hook.log").wstring();
         Log(L"================ WallpaperEnginePlus module loaded ================");
-        Log(L"build=r18 pid=" + std::to_wstring(GetCurrentProcessId()));
+        Log(L"build=r19 pid=" + std::to_wstring(GetCurrentProcessId()));
 
         wchar_t modulePath[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, modulePath, MAX_PATH) > 0)
@@ -2477,7 +2505,7 @@ namespace
         }
         Log(L"MH_EnableHook ok");
 
-        Log(L"hooks installed (build r18, wallpaperui.dll module base, adaptation.json)");
+        Log(L"hooks installed (build r19, wallpaperui.dll module base, adaptation.json)");
         if (g_runningVersion != g_latestVersion)
         {
             Log(L"version mismatch: running=" +
