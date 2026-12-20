@@ -38,7 +38,7 @@ namespace
     constexpr uintptr_t kDefaultAssignRva = 0x52400;         // std::string::assign
     constexpr uintptr_t kDefaultKickRva = 0x3F760;           // 唤醒上传 worker
     constexpr uintptr_t kDefaultUiHostGlobalRva = 0x8382198; // 全局 UI 宿主
-    constexpr char kDefaultLatestVersion[] = "2.9.0.72";
+    constexpr char kDefaultLatestVersion[] = "2.9.0.74";
     constexpr size_t kMaxTaskPathLength = 32768;
 
     struct Adaptation
@@ -2355,7 +2355,7 @@ namespace
     {
         g_logPath = (GetInstallDir() / L"we_web_hook.log").wstring();
         Log(L"================ WallpaperEnginePlus module loaded ================");
-        Log(L"build=r17 pid=" + std::to_wstring(GetCurrentProcessId()));
+        Log(L"build=r18 pid=" + std::to_wstring(GetCurrentProcessId()));
 
         wchar_t modulePath[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, modulePath, MAX_PATH) > 0)
@@ -2477,7 +2477,7 @@ namespace
         }
         Log(L"MH_EnableHook ok");
 
-        Log(L"hooks installed (build r17, wallpaperui.dll module base, adaptation.json)");
+        Log(L"hooks installed (build r18, wallpaperui.dll module base, adaptation.json)");
         if (g_runningVersion != g_latestVersion)
         {
             Log(L"version mismatch: running=" +
