@@ -57,8 +57,8 @@ namespace
         uintptr_t uiHostBrowserOffset = 456; // 浏览器对象（2.9: host+456）
         uintptr_t uiHostWindowOffset = 464;  // 2.9: host+464 主窗口 HWND（0 表示枚举查找）
         uintptr_t uiHostClosingOffset = 0;   // 0 表示用 IsWindow 判断
-        uintptr_t executeScriptSlot = 88;    // 浏览器对象虚表槽（旧版）
-        uintptr_t executeScriptRva = 0x2FD550; // 新版可直接调用 ExecuteJavaScriptAsync
+        uintptr_t executeScriptSlot = 96;    // 浏览器对象虚表槽（2.9.0.72: index 12）
+        uintptr_t executeScriptRva = 0x2FE080; // ExecuteJavaScriptAsync 函数入口
     };
 
     Adaptation g_adapt;
@@ -2355,7 +2355,7 @@ namespace
     {
         g_logPath = (GetInstallDir() / L"we_web_hook.log").wstring();
         Log(L"================ WallpaperEnginePlus module loaded ================");
-        Log(L"build=r16 pid=" + std::to_wstring(GetCurrentProcessId()));
+        Log(L"build=r17 pid=" + std::to_wstring(GetCurrentProcessId()));
 
         wchar_t modulePath[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, modulePath, MAX_PATH) > 0)
@@ -2477,7 +2477,7 @@ namespace
         }
         Log(L"MH_EnableHook ok");
 
-        Log(L"hooks installed (build r16, wallpaperui.dll module base, adaptation.json)");
+        Log(L"hooks installed (build r17, wallpaperui.dll module base, adaptation.json)");
         if (g_runningVersion != g_latestVersion)
         {
             Log(L"version mismatch: running=" +

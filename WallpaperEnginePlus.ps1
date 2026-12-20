@@ -50,6 +50,30 @@ function Show-AuthorInfo {
     }
 }
 
+function Show-ErrorPopup {
+    param([string]$Message)
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        [System.Windows.Forms.MessageBox]::Show(
+            $Message,
+            'WallpaperEnginePlus 错误',
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+    } catch {
+        try {
+            $shell = New-Object -ComObject WScript.Shell
+            $shell.Popup($Message, 0, 'WallpaperEnginePlus 错误', 16) | Out-Null
+        } catch {
+        }
+    }
+}
+
+# 仅支持 64 位 Windows：32 位系统无法加载 64 位 DLL，也无法注入 64 位进程
+if (-not [Environment]::Is64BitOperatingSystem) {
+    Show-ErrorPopup "当前系统为 32 位 Windows，WallpaperEnginePlus 仅支持 64 位版本，无法注入。"
+    exit 1
+}
+
 if (-not $LogPath) {
     $logBase = $PSScriptRoot
     if (-not $logBase) {
@@ -100,6 +124,7 @@ if (-not [Environment]::Is64BitProcess) {
 try {
 
 $script:LogFile = $LogPath
+$script:ErrorShown = $false
 
 function Write-Log {
     param(
@@ -490,15 +515,20 @@ try {
     Write-Log ("读取 DLL 信息失败: " + $_.Exception.Message) 'WARN'
 }
 
-if (-not ("WallpaperEnginePlusInjector" -as [type])) {
+# 类型名带版本后缀：同一 PowerShell 会话里重复运行（iex）时，旧的同名类型
+# 会一直留在内存中且缺少新方法，修改此 C# 类时需同步递增后缀数字
+if (-not ("WallpaperEnginePlusInjector2" -as [type])) {
     Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 
-public static class WallpaperEnginePlusInjector
+public static class WallpaperEnginePlusInjector2
 {
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr OpenProcess(uint access, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool IsWow64Process(IntPtr process, out bool wow64Process);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr VirtualAllocEx(IntPtr process, IntPtr address, UIntPtr size, uint allocationType, uint protect);
@@ -530,6 +560,31 @@ public static class WallpaperEnginePlusInjector
 "@
 }
 
+# 判断目标进程是否为 64 位（调用前已确保系统为 64 位，WOW64 进程即 32 位）
+function Test-ProcessIs64Bit {
+    param([int]$TargetProcessId)
+
+    $handle = [WallpaperEnginePlusInjector2]::OpenProcess(0x1000, $false, $TargetProcessId)
+    if ($handle -eq [IntPtr]::Zero) {
+        $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        Write-Log ("检测目标进程位数失败 PID={0} OpenProcess 错误码={1} ({2})" -f `
+            $TargetProcessId, $code, (Get-Win32Message $code)) 'WARN'
+        return $null
+    }
+    try {
+        $wow64 = $false
+        if (-not [WallpaperEnginePlusInjector2]::IsWow64Process($handle, [ref]$wow64)) {
+            $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            Write-Log ("检测目标进程位数失败 PID={0} IsWow64Process 错误码={1} ({2})" -f `
+                $TargetProcessId, $code, (Get-Win32Message $code)) 'WARN'
+            return $null
+        }
+        return (-not $wow64)
+    } finally {
+        [WallpaperEnginePlusInjector2]::CloseHandle($handle) | Out-Null
+    }
+}
+
 function Test-DllLoaded {
     param([int]$TargetProcessId, [string]$Path)
 
@@ -552,7 +607,7 @@ function Invoke-InjectDll {
 
     Write-Log ("开始注入 PID={0} DLL={1}" -f $TargetProcessId, $Path)
 
-    $processHandle = [WallpaperEnginePlusInjector]::OpenProcess(0x1F0FFF, $false, $TargetProcessId)
+    $processHandle = [WallpaperEnginePlusInjector2]::OpenProcess(0x1F0FFF, $false, $TargetProcessId)
     if ($processHandle -eq [IntPtr]::Zero) {
         $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
         Write-Log ("OpenProcess 失败 PID={0} 错误码={1} ({2})" -f `
@@ -566,7 +621,7 @@ function Invoke-InjectDll {
         $pathSize = [UIntPtr]::new([uint64]$pathBytes.Length)
         Write-Log ("准备写入远程进程的 DLL 路径字节数={0}" -f $pathBytes.Length)
 
-        $remoteMemory = [WallpaperEnginePlusInjector]::VirtualAllocEx(
+        $remoteMemory = [WallpaperEnginePlusInjector2]::VirtualAllocEx(
             $processHandle, [IntPtr]::Zero, $pathSize, 0x3000, 0x04)
         if ($remoteMemory -eq [IntPtr]::Zero) {
             $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
@@ -576,7 +631,7 @@ function Invoke-InjectDll {
         Write-Log ("VirtualAllocEx 成功 远程地址=0x{0:X}" -f $remoteMemory.ToInt64())
 
         $written = [UIntPtr]::Zero
-        if (-not [WallpaperEnginePlusInjector]::WriteProcessMemory(
+        if (-not [WallpaperEnginePlusInjector2]::WriteProcessMemory(
                 $processHandle, $remoteMemory, $pathBytes, $pathSize, [ref]$written)) {
             $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
             Write-Log ("WriteProcessMemory 失败 错误码={0} ({1})" -f $code, (Get-Win32Message $code)) 'ERROR'
@@ -584,8 +639,8 @@ function Invoke-InjectDll {
         }
         Write-Log ("WriteProcessMemory 成功 写入={0} 字节" -f $written.ToUInt64())
 
-        $kernel32 = [WallpaperEnginePlusInjector]::GetModuleHandle("kernel32.dll")
-        $loadLibrary = [WallpaperEnginePlusInjector]::GetProcAddress($kernel32, "LoadLibraryW")
+        $kernel32 = [WallpaperEnginePlusInjector2]::GetModuleHandle("kernel32.dll")
+        $loadLibrary = [WallpaperEnginePlusInjector2]::GetProcAddress($kernel32, "LoadLibraryW")
         if ($loadLibrary -eq [IntPtr]::Zero) {
             $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
             Write-Log ("GetProcAddress(LoadLibraryW) 失败 错误码={0} ({1})" -f $code, (Get-Win32Message $code)) 'ERROR'
@@ -594,7 +649,7 @@ function Invoke-InjectDll {
         Write-Log ("LoadLibraryW 地址=0x{0:X}" -f $loadLibrary.ToInt64())
 
         $threadId = 0
-        $threadHandle = [WallpaperEnginePlusInjector]::CreateRemoteThread(
+        $threadHandle = [WallpaperEnginePlusInjector2]::CreateRemoteThread(
             $processHandle, [IntPtr]::Zero, [UIntPtr]::Zero, $loadLibrary,
             $remoteMemory, 0, [ref]$threadId)
         if ($threadHandle -eq [IntPtr]::Zero) {
@@ -604,11 +659,11 @@ function Invoke-InjectDll {
         }
         Write-Log ("CreateRemoteThread 成功 线程ID={0}" -f $threadId)
 
-        $waitResult = [WallpaperEnginePlusInjector]::WaitForSingleObject($threadHandle, 15000)
+        $waitResult = [WallpaperEnginePlusInjector2]::WaitForSingleObject($threadHandle, 15000)
         Write-Log ("等待远程线程结束 结果=0x{0:X} (0=成功 0x102=超时)" -f $waitResult)
 
         $exitCode = [uint32]0
-        if ([WallpaperEnginePlusInjector]::GetExitCodeThread($threadHandle, [ref]$exitCode)) {
+        if ([WallpaperEnginePlusInjector2]::GetExitCodeThread($threadHandle, [ref]$exitCode)) {
             Write-Log ("LoadLibraryW 返回值=0x{0:X}" -f $exitCode)
             if ($exitCode -eq 0) {
                 Write-Log 'LoadLibraryW 返回 0，DLL 可能在目标进程中加载失败（架构不匹配或路径不可访问）' 'ERROR'
@@ -618,14 +673,14 @@ function Invoke-InjectDll {
             Write-Log ("GetExitCodeThread 失败 错误码={0} ({1})" -f $code, (Get-Win32Message $code)) 'WARN'
         }
 
-        [WallpaperEnginePlusInjector]::CloseHandle($threadHandle) | Out-Null
-        $freed = [WallpaperEnginePlusInjector]::VirtualFreeEx(
+        [WallpaperEnginePlusInjector2]::CloseHandle($threadHandle) | Out-Null
+        $freed = [WallpaperEnginePlusInjector2]::VirtualFreeEx(
             $processHandle, $remoteMemory, [UIntPtr]::Zero, 0x8000)
         Write-Log ("VirtualFreeEx 结果={0}" -f $freed)
 
         return ($waitResult -eq 0 -and $exitCode -ne 0)
     } finally {
-        [WallpaperEnginePlusInjector]::CloseHandle($processHandle) | Out-Null
+        [WallpaperEnginePlusInjector2]::CloseHandle($processHandle) | Out-Null
         Write-Log ("已关闭进程句柄 PID={0}" -f $TargetProcessId)
     }
 }
@@ -704,6 +759,15 @@ foreach ($target in $targets) {
         Write-Log ("读取目标路径失败 PID={0}: {1}" -f $targetId, $_.Exception.Message) 'WARN'
     }
 
+    $targetIs64Bit = Test-ProcessIs64Bit -TargetProcessId $targetId
+    if ($targetIs64Bit -eq $false) {
+        $message = "检测到当前 Wallpaper Engine 为 32 位版本（PID=$targetId），WallpaperEnginePlus 仅支持 64 位版本，已取消注入。"
+        Write-Log $message 'ERROR'
+        Show-ErrorPopup ($message + "`n`n请更新或切换到 64 位版 Wallpaper Engine 后重试。")
+        $script:ErrorShown = $true
+        throw $message
+    }
+
     if (Test-DllLoaded -TargetProcessId $targetId -Path $DllPath) {
         Write-Log ("PID={0} 已加载该 DLL，跳过重复注入；如需新版本请完全关闭并重新打开浏览窗口。" -f $targetId) 'WARN'
         $success++
@@ -745,6 +809,8 @@ Write-Log ("详细日志: {0}" -f $script:LogFile) 'STEP'
 Write-Log '注入完成。关闭壁纸引擎后，所有修改会随进程一起消失。' 'SUCCESS'
 
 } finally {
-    # 无论注入成功还是失败，结束时都显示作者说明
-    Show-AuthorInfo
+    # 无论注入成功还是失败，结束时都显示作者说明（已弹出错误提示时不再重复弹窗）
+    if (-not $script:ErrorShown) {
+        Show-AuthorInfo
+    }
 }
